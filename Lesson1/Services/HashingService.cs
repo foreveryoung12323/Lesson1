@@ -1,8 +1,10 @@
 ﻿using System;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using BlockChainP33.Models;
 
-namespace Lesson1
+namespace BlockChainP33.Services
 {
     public class HashingService
     {
@@ -13,13 +15,21 @@ namespace Lesson1
 
         public string ComputeBlockHash(Block block, long nonce)
         {
-            var blockData = $"{block.Index}{block.PrevHash}{block.TimeStamp}{block.Data}{nonce}{block.Author}";
+            var stringTransactionRaw = block.Transactions != null
+                ? string.Concat(block.Transactions.Select(t => t.ToRawString()))
+                : string.Empty;
+
+            var blockData = $"{block.Index}{block.PrevHash}{block.TimeStamp}{block.Data}{stringTransactionRaw}{nonce}{block.Author}{block.DifficultyAtMining}";
             return ComputeHash(blockData);
         }
 
         public string ComputeBlockHashBase64(Block block)
         {
-            var blockData = $"{block.Index}{block.PrevHash}{block.TimeStamp}{block.Data}{block.Nonce}{block.Author}";
+            var stringTransactionRaw = block.Transactions != null
+                ? string.Concat(block.Transactions.Select(t => t.ToRawString()))
+                : string.Empty;
+
+            var blockData = $"{block.Index}{block.PrevHash}{block.TimeStamp}{block.Data}{stringTransactionRaw}{block.Nonce}{block.Author}{block.DifficultyAtMining}";
             using (var sha256 = SHA256.Create())
             {
                 var bytes = Encoding.UTF8.GetBytes(blockData);

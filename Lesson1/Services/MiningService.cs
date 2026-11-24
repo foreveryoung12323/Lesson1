@@ -1,87 +1,32 @@
-﻿//using System;
+﻿using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using BlockChainP33.Models;
 
-//namespace Lesson1
-//{
-//    public class MiningService
-//    {
-//        private readonly HashingService _hashingService;
-
-//        public MiningService()
-//        {
-//            _hashingService = new HashingService();
-//        }
-
-//        public void MineBlock(Block block, int difficulty)
-//        {
-//            string target = new string('0', difficulty);
-//            MineBlockByPattern(block, target);
-//        }
-
-//        public void MineBlockByPattern(Block block, string targetPattern)
-//        {
-//            string target = targetPattern.ToLower();
-
-//            while (true)
-//            {
-//                block.Hash = _hashingService.ComputeBlockHash(block);
-
-//                if (block.Hash.StartsWith(target))
-//                {
-//                    Console.WriteLine($"Block mined: {block.Hash} with nonce: {block.Nonce}");
-//                    break;
-//                }
-
-//                if (block.Nonce % 100000 == 0 && block.Nonce > 0)
-//                {
-//                    Console.WriteLine($"Mining in progress... Current nonce: {block.Nonce}, Current hash: {block.Hash}");
-//                }
-
-//                block.Nonce++;
-//            }
-//        }
-
-//        // Mines block until the Base64 hash STARTS with targetPrefix (e.g., "step")
-//        public void MineBlockByBase64Prefix(Block block, string targetPrefix)
-//        {
-//            while (true)
-//            {
-//                block.Hash = _hashingService.ComputeBlockHashBase64(block);
-
-//                if (block.Hash.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase))
-//                {
-//                    Console.WriteLine($"Block mined! Base64 Hash starts with '{targetPrefix}': {block.Hash} | Nonce: {block.Nonce}");
-//                    break;
-//                }
-
-//                if (block.Nonce % 100000 == 0 && block.Nonce > 0)
-//                {
-//                    Console.WriteLine($"Mining in progress... Nonce: {block.Nonce}, Current hash: {block.Hash}");
-//                }
-
-//                block.Nonce++;
-//            }
-//        }
-//    }
-//}
-
-using System;
-
-namespace Lesson1
+namespace BlockChainP33.Services
 {
     public class MiningService
     {
         private readonly HashingService _hashingService;
 
-        public MiningService()
+        public MiningService(HashingService hashingService)
         {
-            _hashingService = new HashingService();
+            _hashingService = hashingService;
+        }
+
+        public MiningService() : this(new HashingService())
+        {
         }
 
         public long MineBlock(Block block, int difficulty)
         {
+            block.DifficultyAtMining = difficulty;
             string target = new string('0', difficulty);
             long attempts = 0;
             block.Nonce = 0;
+
+            var startTime = Stopwatch.StartNew();
 
             while (true)
             {
@@ -90,6 +35,9 @@ namespace Lesson1
 
                 if (block.Hash.StartsWith(target))
                 {
+                    startTime.Stop();
+                    block.Attempts = attempts;
+                    block.MiningDuration = (decimal)startTime.Elapsed.TotalSeconds;
                     break;
                 }
 
@@ -106,6 +54,7 @@ namespace Lesson1
 
         public async Task<long> MineBlockParallelAsync(Block block, int difficulty)
         {
+            block.DifficultyAtMining = difficulty;
             int threadCount = Environment.ProcessorCount;
             string target = new string('0', difficulty);
             using var cts = new CancellationTokenSource();
@@ -113,6 +62,7 @@ namespace Lesson1
             long totalAttempts = 0;
             bool isFound = false;
 
+            var startTime = Stopwatch.StartNew();
             var tasks = new Task[threadCount];
 
             for (int i = 0; i < threadCount; i++)
@@ -135,9 +85,11 @@ namespace Lesson1
                                 if (!isFound)
                                 {
                                     isFound = true;
+                                    startTime.Stop();
                                     block.Nonce = localNonce;
                                     block.Hash = hash;
-                                    cts.Cancel(); 
+                                    block.MiningDuration = (decimal)startTime.Elapsed.TotalSeconds;
+                                    cts.Cancel();
                                 }
                             }
                             break;
@@ -151,6 +103,7 @@ namespace Lesson1
             }
 
             await Task.WhenAll(tasks);
+            block.Attempts = totalAttempts;
             return totalAttempts;
         }
     }
