@@ -1,5 +1,5 @@
 ﻿using System;
-using System.Linq;
+using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
 using BlockChainP33.Models;
@@ -8,6 +8,8 @@ namespace BlockChainP33.Services
 {
     public class HashingService
     {
+        private readonly MerkleService _merkleService = new MerkleService();
+
         public string ComputeBlockHash(Block block)
         {
             return ComputeBlockHash(block, block.Nonce);
@@ -15,37 +17,25 @@ namespace BlockChainP33.Services
 
         public string ComputeBlockHash(Block block, long nonce)
         {
-            var stringTransactionRaw = block.Transactions != null
-                ? string.Concat(block.Transactions.Select(t => t.ToRawString()))
-                : string.Empty;
+            string merkleRoot = string.IsNullOrEmpty(block.MerkleRoot)
+                ? _merkleService.ComputeMerkleRoot(block.Transactions)
+                : block.MerkleRoot;
 
-            var blockData = $"{block.Index}{block.PrevHash}{block.TimeStamp}{block.Data}{stringTransactionRaw}{nonce}{block.Author}{block.DifficultyAtMining}";
+            var blockData = $"{block.Index}{block.PrevHash}{block.TimeStamp}{block.Data}{merkleRoot}{nonce}{block.Author}{block.DifficultyAtMining}";
             return ComputeHash(blockData);
         }
 
-        public string ComputeBlockHashBase64(Block block)
+        public string ComputeMerkleRoot(List<Transaction>? transactions)
         {
-            var stringTransactionRaw = block.Transactions != null
-                ? string.Concat(block.Transactions.Select(t => t.ToRawString()))
-                : string.Empty;
-
-            var blockData = $"{block.Index}{block.PrevHash}{block.TimeStamp}{block.Data}{stringTransactionRaw}{block.Nonce}{block.Author}{block.DifficultyAtMining}";
-            using (var sha256 = SHA256.Create())
-            {
-                var bytes = Encoding.UTF8.GetBytes(blockData);
-                var hashBytes = sha256.ComputeHash(bytes);
-                return Convert.ToBase64String(hashBytes);
-            }
+            return _merkleService.ComputeMerkleRoot(transactions);
         }
 
         private string ComputeHash(string input)
         {
-            using (var sha256 = SHA256.Create())
-            {
-                var bytes = Encoding.UTF8.GetBytes(input);
-                var hashBytes = sha256.ComputeHash(bytes);
-                return BitConverter.ToString(hashBytes).Replace("-", "").ToLower();
-            }
+            using var sha256 = SHA256.Create();
+            var bytes = Encoding.UTF8.GetBytes(input);
+            var hashBytes = sha256.ComputeHash(bytes);
+            return BitConverter.ToString(hashBytes).Replace("-", "").ToLower();
         }
     }
 }

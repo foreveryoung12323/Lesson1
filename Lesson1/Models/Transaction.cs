@@ -13,8 +13,9 @@ namespace BlockChainP33.Models
         public byte[] PublicKey { get; set; }
         public byte[] Signature { get; set; }
         public bool IsCoinbase { get; set; }
+        public decimal Fee { get; set; }
 
-        public Transaction(string from, string to, decimal amount, byte[] publicKey, string? customId = null)
+        public Transaction(string from, string to, decimal amount, byte[] publicKey, decimal fee = 0m, string? customId = null)
         {
             Id = string.IsNullOrWhiteSpace(customId) ? Guid.NewGuid().ToString() : customId.Trim();
             From = from;
@@ -24,12 +25,13 @@ namespace BlockChainP33.Models
             PublicKey = publicKey;
             Signature = Array.Empty<byte>();
             IsCoinbase = false;
+            Fee = fee;
         }
 
-        // Фабричний метод для створення coinbase-транзакції (винагорода майнеру за блок)
+        // Фабричний метод для створення coinbase-транзакції (винагорода майнеру за блок + комісії)
         public static Transaction CreateCoinbaseTransaction(string minerAddress, decimal reward)
         {
-            return new Transaction("COINBASE", minerAddress, reward, Array.Empty<byte>(), $"CB_{Guid.NewGuid().ToString("N")[..8]}")
+            return new Transaction("COINBASE", minerAddress, reward, Array.Empty<byte>(), 0m, $"CB_{Guid.NewGuid().ToString("N")[..8]}")
             {
                 IsCoinbase = true
             };
@@ -37,14 +39,13 @@ namespace BlockChainP33.Models
 
         public string ToRawString()
         {
-            string pubKeyStr = PublicKey != null ? Convert.ToBase64String(PublicKey) : string.Empty;
-            string sigStr = Signature != null ? Convert.ToBase64String(Signature) : string.Empty;
-            return $"{Id}|{From}|{To}|{Amount}|{Timestamp}|{IsCoinbase}|{pubKeyStr}|{sigStr}";
+            return $"{Id}|{From}|{To}|{Amount}|{Fee}|{Timestamp}";
         }
 
+        // Метод для отримання даних транзакції у вигляді масиву байтів, які будуть підписані відправником
         public byte[] GetDataToSign()
         {
-            string dataToSign = $"{From}{To}{Amount}{Timestamp}";
+            string dataToSign = $"{From}|{To}|{Amount}|{Fee}|{Timestamp}|{Id}";
             return Encoding.UTF8.GetBytes(dataToSign);
         }
 
@@ -58,7 +59,7 @@ namespace BlockChainP33.Models
             string sigPreview = Signature != null && Signature.Length > 0
                 ? Convert.ToHexString(Signature).ToLower()[..12] + "..."
                 : "none";
-            return $"Transaction ID: {Id}, From: {From}, To: {To}, Amount: {Amount}, Sig: {sigPreview}, Timestamp: {Timestamp}";
+            return $"Transaction ID: {Id}, From: {From}, To: {To}, Amount: {Amount}, Fee: {Fee}, Sig: {sigPreview}, Timestamp: {Timestamp}";
         }
     }
 }

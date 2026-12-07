@@ -9,6 +9,8 @@ namespace BlockChainP33.Models
         public int Index { get; set; }
         // Хеш блока
         public string Hash { get; set; } = string.Empty;
+        // Корінь дерева Меркла для транзакцій блока
+        public string MerkleRoot { get; set; } = string.Empty;
         // Дані блока
         public string Data { get; set; } = string.Empty;
         // Список транзакцій, які містяться в блоці

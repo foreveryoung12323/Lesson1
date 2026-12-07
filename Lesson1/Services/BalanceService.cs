@@ -1,12 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using BlockChainP33.Models;
 
 namespace BlockChainP33.Services
 {
     public class BalanceService
     {
-        // Підрахунок підтвердженого балансу адреси за всіма блоками ланцюга
         public decimal GetBalance(string address, List<Block> chain)
         {
             if (string.IsNullOrWhiteSpace(address) || chain == null)
@@ -28,7 +28,7 @@ namespace BlockChainP33.Services
 
                     if (!tx.IsCoinbase && tx.From.Equals(target, StringComparison.OrdinalIgnoreCase))
                     {
-                        balance -= tx.Amount;
+                        balance -= (tx.Amount + tx.Fee);
                     }
                 }
             }
@@ -36,7 +36,24 @@ namespace BlockChainP33.Services
             return balance;
         }
 
-        // Підрахунок доступного балансу з урахуванням транзакцій, що вже чекають у Mempool
+        public bool HasSufficientBalance(string address, decimal amount, List<Block> chain, List<Transaction> mempool)
+        {
+            if (string.IsNullOrWhiteSpace(address))
+                return false;
+
+            var balance = GetBalance(address, chain);
+
+            foreach (var transaction in mempool)
+            {
+                if (!transaction.IsCoinbase && transaction.From.Equals(address.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    balance -= (transaction.Amount + transaction.Fee);
+                }
+            }
+
+            return balance >= amount;
+        }
+
         public decimal GetAvailableBalance(string address, List<Block> chain, IEnumerable<Transaction>? pendingTransactions, string? excludeTxId = null)
         {
             decimal balance = GetBalance(address, chain);
@@ -53,39 +70,41 @@ namespace BlockChainP33.Services
 
                 if (tx.From.Equals(target, StringComparison.OrdinalIgnoreCase))
                 {
-                    balance -= tx.Amount;
+                    balance -= (tx.Amount + tx.Fee);
                 }
             }
 
             return balance;
         }
-        // Скільки всього Amount витратив конкретний користувач у підтверджених блоках
-        public decimal GetSpentAmount(string address, List<Block> chain)
+
+        public decimal GetTotalPaidFees(List<Block> chain)
         {
-            if (string.IsNullOrWhiteSpace(address) || chain == null)
-                return 0m;
+            if (chain == null) return 0m;
 
-            string target = address.Trim();
-            decimal spent = 0m;
+            return chain
+                .Where(b => b.Transactions != null)
+                .SelectMany(b => b.Transactions)
+                .Where(t => !t.IsCoinbase)
+                .Sum(t => t.Fee);
+        }
 
+        public decimal GetTotalMinedCoinsWithoutFees(List<Block> chain)
+        {
+            if (chain == null) return 0m;
+
+            decimal totalMined = 0m;
             foreach (var block in chain)
             {
                 if (block.Transactions == null) continue;
 
-                foreach (var tx in block.Transactions)
-                {
-                    if (!tx.IsCoinbase && tx.From.Equals(target, StringComparison.OrdinalIgnoreCase))
-                    {
-                        spent += tx.Amount;
-                    }
-                }
+                decimal coinbaseTotal = block.Transactions.Where(t => t.IsCoinbase).Sum(t => t.Amount);
+                decimal blockFees = block.Transactions.Where(t => !t.IsCoinbase).Sum(t => t.Fee);
+                totalMined += (coinbaseTotal - blockFees);
             }
 
-            return spent;
+            return totalMined;
         }
-
-        // Загальна сума використаного Amount по всьому ланцюгу
-        public decimal GetTotalTransferredAmount(List<Block> chain, bool includeCoinbase = false)
+        public decimal GetTotalCreatedCoins(List<Block> chain)
         {
             if (chain == null) return 0m;
 
@@ -96,8 +115,10 @@ namespace BlockChainP33.Services
 
                 foreach (var tx in block.Transactions)
                 {
-                    if (!includeCoinbase && tx.IsCoinbase) continue;
-                    total += tx.Amount;
+                    if (tx.IsCoinbase)
+                    {
+                        total += tx.Amount;
+                    }
                 }
             }
 

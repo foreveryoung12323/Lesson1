@@ -9,14 +9,14 @@ namespace BlockChainP33.Services
         private readonly WalletService _walletService = new WalletService();
         private readonly BalanceService _balanceService = new BalanceService();
 
-        public Transaction CreateTransaction(string from, string to, decimal amount, Wallet wallet, string? customId = null)
+        public Transaction CreateTransaction(string from, string to, decimal amount, decimal fee, Wallet wallet, string? customId = null)
         {
             if (wallet == null)
             {
                 throw new ArgumentNullException(nameof(wallet), "Wallet is required to sign the transaction.");
             }
 
-            var tx = new Transaction(from, to, amount, wallet.PublicKey, customId);
+            var tx = new Transaction(from, to, amount, wallet.PublicKey, fee, customId);
             tx.Signature = wallet.Sign(tx.GetDataToSign());
 
             var validationResult = ValidateTransaction(tx);
@@ -38,8 +38,8 @@ namespace BlockChainP33.Services
             // Перевірка, чи є транзакція coinbase (створена як винагорода за майнінг блоку)
             if (transaction.IsCoinbase)
             {
-                if (string.IsNullOrWhiteSpace(transaction.To))
-                    return (false, "Miner recipient address is required for coinbase transaction.");
+                if (!WalletService.IsValidAddress(transaction.To))
+                    return (false, "Invalid miner recipient address.");
                 if (transaction.Amount <= 0)
                     return (false, "Coinbase reward must be greater than zero.");
 
@@ -66,6 +66,14 @@ namespace BlockChainP33.Services
             {
                 return (false, "Transaction amount must be greater than zero.");
             }
+            if (transaction.Fee < 0)
+            {
+                return (false, "Transaction fee cannot be negative.");
+            }
+            if (transaction.Fee > decimal.MaxValue - transaction.Amount)
+            {
+                return (false, "Transaction amount and fee exceed maximum allowed value.");
+            }
             if (transaction.PublicKey == null || transaction.PublicKey.Length == 0)
             {
                 return (false, "Public key is required.");
@@ -75,27 +83,36 @@ namespace BlockChainP33.Services
                 return (false, "Transaction signature is required.");
             }
 
-            // Захист Рівня 2: перевірка, що адреса From належить власнику PublicKey
-            string derivedAddress = _walletService.GetAddress(transaction.PublicKey);
-            if (!derivedAddress.Equals(transaction.From.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                return (false, "Sender address does not match the public key.");
-            }
-
             if (!_walletService.VerifySignature(transaction.GetDataToSign(), transaction.Signature, transaction.PublicKey))
             {
                 return (false, "Invalid signature.");
             }
 
+            if (!WalletService.IsValidAddress(transaction.From))
+            {
+                return (false, "Invalid sender address.");
+            }
+
+            if (!WalletService.IsValidAddress(transaction.To))
+            {
+                return (false, "Invalid recipient address.");
+            }
+
+            if (_walletService.GetAddress(transaction.PublicKey) != transaction.From)
+            {
+                return (false, "Public key does not match sender address.");
+            }
+
             return (true, string.Empty);
         }
 
-        // Перевірка достатності балансу відправника з урахуванням підтвердженого ланцюга та Mempool
-        public (bool isValid, string errorMessage) ValidateBalance(Transaction transaction, List<Block> chain, List<Transaction> pendingTransactions)
+        // Новий об'єднаний метод перевірки транзакції та достатності балансу (з конспекту)
+        public (bool isValid, string errorMessage) ValidateTransactionBalance(Transaction transaction, List<Block> chain, List<Transaction> mempool)
         {
-            if (transaction == null)
+            var validationResult = ValidateTransaction(transaction);
+            if (!validationResult.isValid)
             {
-                return (false, "Transaction object is null.");
+                return validationResult;
             }
 
             if (transaction.IsCoinbase)
@@ -103,13 +120,17 @@ namespace BlockChainP33.Services
                 return (true, string.Empty);
             }
 
-            decimal availableBalance = _balanceService.GetAvailableBalance(transaction.From, chain, pendingTransactions, transaction.Id);
-            if (availableBalance < transaction.Amount)
+            if (!_balanceService.HasSufficientBalance(transaction.From, transaction.Amount + transaction.Fee, chain, mempool))
             {
-                return (false, $"Insufficient balance for {transaction.From}. Available: {availableBalance}, Required: {transaction.Amount}.");
+                return (false, "Insufficient balance for the transaction.");
             }
 
             return (true, string.Empty);
+        }
+
+        public (bool isValid, string errorMessage) ValidateBalance(Transaction transaction, List<Block> chain, List<Transaction> mempool)
+        {
+            return ValidateTransactionBalance(transaction, chain, mempool);
         }
     }
 }
