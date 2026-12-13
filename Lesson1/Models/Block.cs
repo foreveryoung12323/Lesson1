@@ -5,6 +5,7 @@ namespace BlockChainP33.Models
 {
     public class Block
     {
+
         // Нумерація блока в ланцюжку
         public int Index { get; set; }
         // Хеш блока
@@ -29,5 +30,7 @@ namespace BlockChainP33.Models
         public long Attempts { get; set; }
         // Тривалість майнінгу блока (в секундах)
         public decimal MiningDuration { get; set; }
+
+        public int Difficulty { get; set; } = 1;
     }
 }

@@ -11,8 +11,32 @@ Console.OutputEncoding = Encoding.UTF8;
 Console.InputEncoding = Encoding.UTF8;
 
 var displayService = new DisplayService();
+var blockChainService = new BlockChain();
 var transactionService = new TransactionService();
 var walletService = new WalletService();
+
+Console.Write("Введіть IP свого вузла (Enter = 127.0.0.1): ");
+string localIp = (Console.ReadLine() ?? "").Trim();
+if (string.IsNullOrWhiteSpace(localIp)) localIp = "127.0.0.1";
+
+Console.Write("Введіть порт свого вузла (Enter = 5000): ");
+string rawPort = (Console.ReadLine() ?? "").Trim();
+int port = int.TryParse(rawPort, out int parsedPort) ? parsedPort : 5000;
+
+Console.Write("Введіть IP іншого вузла (Enter = 127.0.0.2): ");
+string otherIp = (Console.ReadLine() ?? "").Trim();
+if (string.IsNullOrWhiteSpace(otherIp)) otherIp = "127.0.0.2";
+
+Console.Write("Введіть порт іншого вузла (Enter = 5000): ");
+string rawOtherPort = (Console.ReadLine() ?? "").Trim();
+int otherPort = int.TryParse(rawOtherPort, out int parsedOtherPort) ? parsedOtherPort : 5000;
+
+var p2pService = new P2PService(blockChainService, localIp, port);
+if (!string.IsNullOrWhiteSpace(otherIp) && otherPort > 0)
+{
+    p2pService.AddPeer(otherIp, otherPort);
+}
+p2pService.StartListening();
 
 var aliceWallet = walletService.CreateWallet("Alice");
 var bobWallet = walletService.CreateWallet("Bob");
@@ -31,7 +55,9 @@ var wallets = new Dictionary<string, Wallet>(StringComparer.OrdinalIgnoreCase)
     ["Stepan"] = stepanWallet
 };
 
-var blockChainService = new BlockChain(wallets.Values.Select(w => w.Address), initialBalance: 100m);
+var ticketOrders = new List<TicketOrder>();
+Transaction? secondOrderTx = null;
+int nextTicketNumber = 1;
 
 Wallet ResolveWallet(string input)
 {
@@ -66,10 +92,6 @@ string ResolveRecipientAddress(string input)
     return created.Address;
 }
 
-var ticketOrders = new List<TicketOrder>();
-Transaction? secondOrderTx = null;
-int nextTicketNumber = 1;
-
 string GetNameByAddress(string address) =>
     wallets.Values.FirstOrDefault(w => w.Address.Equals(address, StringComparison.OrdinalIgnoreCase))?.Name ?? address;
 
@@ -77,7 +99,7 @@ while (true)
 {
     blockChainService.Mempool.RemoveExpiredTransactions();
 
-    Console.WriteLine($"\nDifficulty: {blockChainService.Difficulty} | Blocks: {blockChainService.Chain.Count} | Mempool: {blockChainService.Mempool.Count}");
+    Console.WriteLine($"\nNode: {localIp}:{port} -> Peer: {otherIp}:{otherPort} | Difficulty: {blockChainService.Difficulty} | Blocks: {blockChainService.Chain.Count} | Work: {blockChainService.GetChainWork(blockChainService.Chain)} | Mempool: {blockChainService.Mempool.Count}");
     Console.WriteLine("Select an option:");
     Console.WriteLine("1. Mine Block");
     Console.WriteLine("2. Add Transaction (Manual)");
@@ -89,13 +111,15 @@ while (true)
     Console.WriteLine("8. 10 Transactions + Validate Chain + Check N Amount");
     Console.WriteLine("9. 6 Transactions with Fees -> Mempool -> Mine & Coinbase (+Fees)");
     Console.WriteLine("10. Fair Transaction Selection (20 tx vs 1 tx each)");
-    Console.WriteLine("11.Forged Signature & Address Validation Demo");
+    Console.WriteLine("11. Forged Signature & Address Validation Demo");
     Console.WriteLine("12. Economy Audit");
     Console.WriteLine("13. Перевірка подвійного списання коштів");
     Console.WriteLine("14. Термін життя транзакцій у Mempool (60 сек TTL)");
     Console.WriteLine("15. Статистика майнінгу");
     Console.WriteLine("16. Дерево Меркла та перевірка транзакції за Id");
     Console.WriteLine("17. Перевірити замовлення");
+    Console.WriteLine("18. Check Peers");
+    Console.WriteLine("19. Sync Chain");
     Console.WriteLine("0. Exit");
     Console.Write("Enter choice: ");
 
@@ -111,10 +135,16 @@ while (true)
 
             try
             {
-                blockChainService.MineBlock(miner.Address);
-                var minedBlock = blockChainService.Chain[^1];
-                var coinbaseReward = minedBlock.Transactions.First(t => t.IsCoinbase).Amount;
-                Console.WriteLine($"Block #{minedBlock.Index} mined by {miner.Name} (+{coinbaseReward} Coinbase reward, including fees).");
+                Block newBlock;
+                lock (blockChainService)
+                {
+                    newBlock = blockChainService.MineBlock(miner.Address);
+                }
+
+                var coinbaseReward = newBlock.Transactions.First(t => t.IsCoinbase).Amount;
+                Console.WriteLine($"Block #{newBlock.Index} mined by {miner.Name} (+{coinbaseReward} Coinbase reward, including fees).");
+
+                await p2pService.SendBroadcastAsync("Block", newBlock);
             }
             catch (Exception ex)
             {
@@ -178,6 +208,11 @@ while (true)
                 Console.WriteLine(res.isValid
                     ? $"Transaction added to mempool: {sender.Name} -> {recipientLabel} (Amount: {amount}, Fee: {fee}, Total: {amount + fee})"
                     : $"Error: {res.errorMessage}");
+
+                if (res.isValid)
+                {
+                    await p2pService.SendBroadcastAsync("Transaction", tx);
+                }
             }
             catch (ArgumentException ex)
             {
@@ -203,6 +238,19 @@ while (true)
             {
                 Console.WriteLine($"  {w.Name,-8} ({w.Address}): {blockChainService.GetBalance(w.Address)}");
             }
+
+            var knownAddresses = new HashSet<string>(wallets.Values.Select(w => w.Address), StringComparer.OrdinalIgnoreCase);
+            var externalAddresses = blockChainService.Chain
+                .SelectMany(b => b.Transactions)
+                .SelectMany(t => new[] { t.From, t.To })
+                .Where(addr => WalletService.IsValidAddress(addr) && !knownAddresses.Contains(addr))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (var addr in externalAddresses)
+            {
+                Console.WriteLine($"  External ({addr}): {blockChainService.GetBalance(addr)}");
+            }
             break;
 
         case "7":
@@ -222,6 +270,10 @@ while (true)
             {
                 targetN = 40m;
             }
+
+            while (blockChainService.GetBalance(stepanWallet.Address) < 25m) blockChainService.MineBlock(stepanWallet.Address);
+            while (blockChainService.GetBalance(aliceWallet.Address) < 10m) blockChainService.MineBlock(aliceWallet.Address);
+            while (blockChainService.GetBalance(bobWallet.Address) < 5m) blockChainService.MineBlock(bobWallet.Address);
 
             decimal usedBefore = blockChainService.Chain
                 .SelectMany(b => b.Transactions)
@@ -268,6 +320,13 @@ while (true)
             break;
 
         case "9":
+            while (blockChainService.GetBalance(stepanWallet.Address) < 15m) blockChainService.MineBlock(stepanWallet.Address);
+            while (blockChainService.GetBalance(aliceWallet.Address) < 16m) blockChainService.MineBlock(aliceWallet.Address);
+            while (blockChainService.GetBalance(bobWallet.Address) < 23m) blockChainService.MineBlock(bobWallet.Address);
+            while (blockChainService.GetBalance(charlieWallet.Address) < 27m) blockChainService.MineBlock(charlieWallet.Address);
+            while (blockChainService.GetBalance(innaWallet.Address) < 34m) blockChainService.MineBlock(innaWallet.Address);
+            while (blockChainService.GetBalance(pavloWallet.Address) < 18m) blockChainService.MineBlock(pavloWallet.Address);
+
             var sixTransactions = new List<Transaction>
             {
                 transactionService.CreateTransaction(stepanWallet.Address,  aliceWallet.Address,   10m, 5m, stepanWallet),
@@ -303,6 +362,12 @@ while (true)
             break;
 
         case "10":
+            while (blockChainService.GetBalance(stepanWallet.Address) < 25m) blockChainService.MineBlock(stepanWallet.Address);
+            while (blockChainService.GetBalance(aliceWallet.Address) < 11m) blockChainService.MineBlock(aliceWallet.Address);
+            while (blockChainService.GetBalance(bobWallet.Address) < 21m) blockChainService.MineBlock(bobWallet.Address);
+            while (blockChainService.GetBalance(charlieWallet.Address) < 31m) blockChainService.MineBlock(charlieWallet.Address);
+            while (blockChainService.GetBalance(innaWallet.Address) < 41m) blockChainService.MineBlock(innaWallet.Address);
+
             for (int i = 1; i <= 20; i++)
             {
                 var stTx = transactionService.CreateTransaction(stepanWallet.Address, pavloWallet.Address, i * 0.1m, 0.1m, stepanWallet);
@@ -317,6 +382,7 @@ while (true)
             Console.WriteLine($"Усього в Mempool: {blockChainService.Mempool.Count} транзакцій (20 від Stepan + по 1 від Alice, Bob, Charlie, Inna).");
 
             int blockLimit = 6;
+            blockChainService.SetMaxTransactionsPerBlock(blockLimit);
             blockChainService.MineBlock(pavloWallet.Address, maxTransactionsOverride: blockLimit, useFairSelection: true);
 
             var minedFirst = blockChainService.Chain[^1];
@@ -337,9 +403,12 @@ while (true)
             break;
 
         case "11":
-            Console.WriteLine("==========================================");
+            if (blockChainService.GetBalance(aliceWallet.Address) < 6m)
+            {
+                blockChainService.MineBlock(aliceWallet.Address);
+            }
+
             Console.WriteLine("FORGED SIGNATURE DEMO");
-            Console.WriteLine("==========================================");
 
             var forgedByBob = new Transaction(aliceWallet.Address, bobWallet.Address, 5m, aliceWallet.PublicKey, 1m);
             forgedByBob.Signature = bobWallet.Sign(forgedByBob.GetDataToSign());
@@ -452,7 +521,7 @@ while (true)
                 Thread.Sleep(10_000);
                 Console.WriteLine($"   Пройшло {elapsed} с -> час очікування Tx1: {ttlChain.Mempool.GetWaitingTime(txFirst.Id).TotalSeconds:F1} с");
             }
-            Thread.Sleep(1_100); 
+            Thread.Sleep(1_100);
 
             Console.WriteLine("\n5. Повторна спроба Alice додати Tx2 (Amount: 20, Fee: 1) після 60 с:");
             var addSecondAfterExpiry = ttlChain.Mempool.AddTransaction(txSecond);
@@ -493,7 +562,7 @@ while (true)
 
             Console.Write("\nВведіть Tx ID для перевірки (Enter = остання транзакція): ");
             string inputTxId = Console.ReadLine()?.Trim() ?? "";
-            if (string.IsNullOrWhiteSpace(inputTxId))
+            if (string.IsNullOrWhiteSpace(inputTxId) && blockChainService.Chain[^1].Transactions.Count > 0)
             {
                 inputTxId = blockChainService.Chain[^1].Transactions[^1].Id;
             }
@@ -505,6 +574,9 @@ while (true)
         case "17":
             if (ticketOrders.Count == 0)
             {
+                while (blockChainService.GetBalance(aliceWallet.Address) < 30m) blockChainService.MineBlock(aliceWallet.Address);
+                while (blockChainService.GetBalance(bobWallet.Address) < 30m) blockChainService.MineBlock(bobWallet.Address);
+
                 decimal ticketPrice = 25m;
 
                 var tx1 = transactionService.CreateTransaction(aliceWallet.Address, pavloWallet.Address, ticketPrice, 2m, aliceWallet);
@@ -588,6 +660,15 @@ while (true)
                 }
             }
             break;
+
+        case "18":
+            await p2pService.CheckPeersAsync();
+            break;
+
+        case "19":
+            await p2pService.SyncChainAsync();
+            break;
+
         case "0":
             return;
 

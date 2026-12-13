@@ -1,3 +1,9 @@
 <Solution>
+  <Folder Name="/.github/">
+    <File Path="copilot-instructions.md" />
+  </Folder>
+  <Folder Name="/Элементы решения/">
+    <File Path="AGENTS.MD" />
+  </Folder>
   <Project Path="Lesson1/Lesson1.csproj" />
 </Solution>

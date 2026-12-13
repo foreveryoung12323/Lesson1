@@ -5,15 +5,17 @@ namespace BlockChainP33.Models
 {
     public class Transaction
     {
-        public string Id { get; set; }
-        public string From { get; set; }
-        public string To { get; set; }
+        public string Id { get; set; } = string.Empty;
+        public string From { get; set; } = string.Empty;
+        public string To { get; set; } = string.Empty;
         public decimal Amount { get; set; }
         public DateTime Timestamp { get; set; }
-        public byte[] PublicKey { get; set; }
-        public byte[] Signature { get; set; }
+        public byte[] PublicKey { get; set; } = Array.Empty<byte>();
+        public byte[] Signature { get; set; } = Array.Empty<byte>();
         public bool IsCoinbase { get; set; }
         public decimal Fee { get; set; }
+
+        public Transaction() { }
 
         public Transaction(string from, string to, decimal amount, byte[] publicKey, decimal fee = 0m, string? customId = null)
         {
