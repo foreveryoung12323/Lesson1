@@ -76,6 +76,27 @@ namespace BlockChainP33.Services
             Chain.Add(genesisBlock);
         }
 
+        public bool RestoreChain(List<Block> savedChain)
+        {
+            if (savedChain == null || savedChain.Count == 0)
+                return false;
+
+            var genesis = savedChain[0];
+            if (genesis.Index != 0 || genesis.PrevHash != "0" ||
+                genesis.Hash != _hashingService.ComputeBlockHash(genesis))
+            {
+                return false;
+            }
+
+            if (!IsChainValid(savedChain))
+                return false;
+
+            Chain.Clear();
+            Chain.AddRange(savedChain);
+            _difficulty = Chain[^1].DifficultyAtMining > 0 ? Chain[^1].DifficultyAtMining : Chain[^1].Difficulty;
+            return true;
+        }
+
         public Block MineBlock(string minerAddress, int? maxTransactionsOverride = null, bool useFairSelection = false)
         {
             Mempool.RemoveExpiredTransactions();
@@ -193,7 +214,8 @@ namespace BlockChainP33.Services
                 return false;
             }
 
-            if (!block.Hash.StartsWith(new string('0', block.DifficultyAtMining)))
+            int reqDiff = block.DifficultyAtMining > 0 ? block.DifficultyAtMining : block.Difficulty;
+            if (!block.Hash.StartsWith(new string('0', reqDiff)))
             {
                 return false;
             }
@@ -214,6 +236,7 @@ namespace BlockChainP33.Services
             }
 
             Chain.Add(block);
+            AdjustDifficulty();
             Mempool.RemoveTransactions(block.Transactions);
             RevalidateMempool();
             return true;
@@ -269,10 +292,7 @@ namespace BlockChainP33.Services
             return totalWork;
         }
 
-        public bool IsChainValid()
-        {
-            return IsChainValid(Chain);
-        }
+        public bool IsChainValid() => IsChainValid(Chain);
 
         public bool IsChainValid(List<Block> chain)
         {
@@ -292,10 +312,7 @@ namespace BlockChainP33.Services
             if (newChain == null || newChain.Count <= Chain.Count)
                 return false;
 
-            var myChainWork = GetChainWork(Chain);
-            var newChainWork = GetChainWork(newChain);
-
-            if (newChainWork <= myChainWork)
+            if (GetChainWork(newChain) <= GetChainWork(Chain))
                 return false;
 
             if (!IsChainValid(newChain))
@@ -322,6 +339,66 @@ namespace BlockChainP33.Services
             }
 
             return true;
+        }
+
+        public (string Status, Transaction? Tx, Block? Block, int Confirmations) FindTransaction(string txId)
+        {
+            if (string.IsNullOrWhiteSpace(txId))
+                return ("NotFound", null, null, 0);
+
+            foreach (var block in Chain)
+            {
+                if (block.Transactions == null) continue;
+                var tx = block.Transactions.FirstOrDefault(t => t.Id.Equals(txId, StringComparison.OrdinalIgnoreCase));
+                if (tx != null)
+                {
+                    int confirmations = Chain.Count - block.Index;
+                    return ("Confirmed", tx, block, confirmations);
+                }
+            }
+
+            var pendingTx = Mempool.Pending.FirstOrDefault(t => t.Id.Equals(txId, StringComparison.OrdinalIgnoreCase));
+            if (pendingTx != null)
+            {
+                return ("InMempool", pendingTx, null, 0);
+            }
+
+            return ("NotFound", null, null, 0);
+        }
+
+        public MerkleProofResponse BuildMerkleProofResponse(string txId)
+        {
+            var found = FindTransaction(txId);
+            if (found.Status == "Confirmed" && found.Tx != null && found.Block != null)
+            {
+                int txIndex = found.Block.Transactions.FindIndex(t => t.Id == found.Tx.Id);
+                var proof = _merkleService.BuildMerkleProof(found.Block.Transactions, txIndex);
+
+                return new MerkleProofResponse
+                {
+                    Status = "Confirmed",
+                    Transaction = found.Tx,
+                    BlockIndex = found.Block.Index,
+                    BlockHash = found.Block.Hash,
+                    Proof = proof
+                };
+            }
+
+            if (found.Status == "InMempool" && found.Tx != null)
+            {
+                return new MerkleProofResponse
+                {
+                    Status = "InMempool",
+                    Transaction = found.Tx
+                };
+            }
+
+            return new MerkleProofResponse { Status = "NotFound" };
+        }
+
+        public bool VerifyExternalMerkleProof(Transaction tx, List<MerkleProofStep> proof, string expectedMerkleRoot)
+        {
+            return _merkleService.VerifyMerkleProof(tx, proof, expectedMerkleRoot);
         }
 
         public bool VerifyTransactionInChain(string txId)
@@ -362,24 +439,9 @@ namespace BlockChainP33.Services
             return (null, -1, new List<MerkleProofStep>(), new List<List<string>>());
         }
 
-        public decimal GetBalance(string address)
-        {
-            return _balanceService.GetBalance(address, Chain);
-        }
-
-        public decimal GetTotalPaidFees()
-        {
-            return _balanceService.GetTotalPaidFees(Chain);
-        }
-
-        public decimal GetTotalMinedCoinsWithoutFees()
-        {
-            return _balanceService.GetTotalMinedCoinsWithoutFees(Chain);
-        }
-
-        public decimal GetTotalCreatedCoins()
-        {
-            return _balanceService.GetTotalCreatedCoins(Chain);
-        }
+        public decimal GetBalance(string address) => _balanceService.GetBalance(address, Chain);
+        public decimal GetTotalPaidFees() => _balanceService.GetTotalPaidFees(Chain);
+        public decimal GetTotalMinedCoinsWithoutFees() => _balanceService.GetTotalMinedCoinsWithoutFees(Chain);
+        public decimal GetTotalCreatedCoins() => _balanceService.GetTotalCreatedCoins(Chain);
     }
 }
